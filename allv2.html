@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+   <head>
+      <meta charset="UTF-8">
+      <title>Repository Image Randomizer (with Noise Patch + Session Decay)</title>
+      <script src="common/random-utils.js"></script>
+      <meta http-equiv="Cache-Control" content="no-store" />
+   </head>
+   <body>
+      <script>
+// Shared across all six variants: short exclusion, bounded familiarity, original weights otherwise.
+const IMG12_RECENT_KEY = "img12_recent_paths_v2";
+const img12Rand = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
+function img12Read(key) {
+  try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch { return {}; }
+}
+function img12Write(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+}
+function img12Recent() {
+  const r = img12Read(IMG12_RECENT_KEY);
+  return Array.isArray(r.paths) ? r.paths.filter(x=>typeof x==="string").slice(0,12) : [];
+}
+function img12Record(url) {
+  if(url) img12Write(IMG12_RECENT_KEY,{paths:[url,...img12Recent()].slice(0,12)});
+}
+function img12Pick(weights, urls) {
+  if (!urls.length) throw new Error("No candidate files found.");
+  const recent=img12Recent();
+  const unique=Array.from(new Set(urls));
+  let eligible=unique.filter(u=>!recent.slice(0,3).includes(u));
+  if(!eligible.length) eligible=unique.filter(u=>u!==recent[0]);
+  if(!eligible.length) eligible=unique;
+  // Ten percent chance to revisit a familiar image after at least three intervening draws.
+  const familiar=Array.from(new Set(recent.slice(3))).filter(u=>eligible.includes(u));
+  let pool=eligible;
+  if(familiar.length && img12Rand()<0.10) pool=familiar;
+  const indices=pool.map(u=>urls.indexOf(u));
+  const w=indices.map(i=>Number.isFinite(weights[i])&&weights[i]>0?weights[i]:0);
+  const sum=w.reduce((a,b)=>a+b,0);
+  if(!sum) return indices[Math.floor(img12Rand()*indices.length)];
+  let r=img12Rand()*sum;
+  for(let j=0;j<indices.length;j++){r-=w[j];if(r<0)return indices[j];}
+  return indices[indices.length-1];
+}
+// Stable identity instead of reusing old array offsets for a changed/reordered inventory.
+function img12Memory(key, urls) {
+  const mem=img12Read(key);
+  const old=Array.isArray(mem.urls)?new Map(mem.urls.map((u,i)=>[u,i])):new Map();
+  const history=urls.map(u=>Math.max(0,Number(mem.history?.[old.get(u)])||0));
+  const lastSeen={};
+  urls.forEach((u,i)=>{const ts=mem.lastSeen?.[old.get(u)]; if(Number.isFinite(ts)) lastSeen[i]=ts;});
+  return {...mem,history,lastSeen};
+}
+
+
+         (async () => {
+           try {
+             const [cfgRes, filesRes] = await Promise.all([
+               fetch('all.json', { cache: 'no-store' }),
+               fetch('files.json', { cache: 'no-store' })
+             ]);
+         
+             if (!cfgRes.ok) throw new Error('Failed to load config');
+             if (!filesRes.ok) throw new Error('Failed to load files.json');
+         
+             const cfg = await cfgRes.json();
+             const files = await filesRes.json();
+         
+             const repos = cfg.repositories || {};
+             const issues = [];
+         
+             const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
+         
+             for (const filePath of files) {
+               if (typeof filePath !== 'string') continue;
+               if (filePath === '.gitkeep' || filePath.endsWith('/.gitkeep')) continue;
+         
+               const parts = filePath.split('/');
+               if (parts.length < 2) continue;
+         
+               const repoName = parts[0];
+               const fileName = parts[1];
+               const repo = repos[repoName];
+               if (!repo) continue;
+         
+               if (repo.images && !IMAGE_EXT.test(filePath)) continue;
+         
+               issues.push(
+                 `https://github.com/${repo.username}/img12/blob/in/files/${repoName}/${encodeURIComponent(fileName)}`
+               );
+             }
+         
+             const n = issues.length;
+             let formulaParam = 'random';
+             const formulas = Array.isArray(cfg.formulas) ? cfg.formulas : [];
+             if (formulas.length) {
+               formulaParam = formulas[Math.floor(getSecureRandomNumber()*formulas.length)];
+             }
+         
+             const weights = new Array(n).fill(1);
+             if (formulaParam === 'leftLeaning') {
+               for (let i=0;i<n;i++) weights[i]=(n-i)*(0.5+getSecureRandomNumber());
+             } else if (formulaParam === 'rightLeaning1') {
+               for (let i=0;i<n;i++) weights[i]=(i+1)*(0.5+getSecureRandomNumber());
+             } else if (formulaParam === 'recent20Percent') {
+               for (let i=Math.floor(n*0.8);i<n;i++) weights[i]=5;
+             } else if (formulaParam === 'recent5Percent') {
+               for (let i=Math.floor(n*0.95);i<n;i++) weights[i]=20;
+             }
+         
+             function noisePatch(weights){
+               function cryptoRandom(){const b=new Uint32Array(1);crypto.getRandomValues(b);return b[0]/4294967296;}
+               function cryptoNormal(m=0,s=1){let u1=0,u2=0;while(!u1)u1=cryptoRandom();while(!u2)u2=cryptoRandom();return Math.sqrt(-2*Math.log(u1))*Math.cos(2*Math.PI*u2)*s+m;}
+               const key="img12_in_repo_randomizer_memory_v2skjdlfsjdflskmdkddflkjd";
+               let mem=img12Memory(key, issues);
+               let history=mem.history||new Array(weights.length).fill(0);
+               let lastTs=mem.lastTs||Date.now();
+               const now=Date.now();
+               const days=(now-lastTs)/86400000;
+               if(days>0.1){const f=Math.exp(-0.15*days);history=history.map(v=>v*f);}
+               const total=history.reduce((a,b)=>a+b,0);
+               const bias=total?history.map(c=>((total/history.length)-c)/(total/history.length)*0.05):new Array(weights.length).fill(0);
+               const std=cryptoRandom()<0.08?0.35:0.08;
+               let adj=weights.map((w,i)=>Math.max(.0001,w+w*cryptoNormal(0,std)+w*bias[i]));
+               const sum=adj.reduce((a,b)=>a+b,0);adj=adj.map(v=>v/sum);
+               const idx=img12Pick(adj,issues);
+               history[idx]=(history[idx]||0)+1;
+               img12Write(key,{history,lastTs:now,urls:issues});
+               return {index:idx};
+             }
+         
+             const chosen=issues[noisePatch(weights).index];
+             img12Record(chosen);
+             location.href=chosen;
+           } catch(e){
+             document.body.textContent=e.message;
+           }
+         })();
+      </script>
+   </body>
+</html>

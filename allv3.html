@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+   <head>
+      <meta charset="UTF-8">
+      <title>Repository Issue Randomizer (IndexedDB + Time-Aware Deja Vu)</title>
+      <script src="common/random-utils.js"></script>
+      <meta http-equiv="Cache-Control" content="no-store" />
+      <style>
+         body {
+         font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+         background: #fafafa;
+         margin: 2rem;
+         line-height: 1.5;
+         }
+         code {
+         background: #eee;
+         padding: 0.15rem 0.4rem;
+         border-radius: 4px;
+         }
+         .muted { color:#666; font-size: 0.9rem; }
+      </style>
+   </head>
+   <body>
+      <script>
+// Shared across all six variants: short exclusion, bounded familiarity, original weights otherwise.
+const IMG12_RECENT_KEY = "img12_recent_paths_v2";
+const img12Rand = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
+function img12Read(key) {
+  try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch { return {}; }
+}
+function img12Write(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+}
+function img12Recent() {
+  const r = img12Read(IMG12_RECENT_KEY);
+  return Array.isArray(r.paths) ? r.paths.filter(x=>typeof x==="string").slice(0,12) : [];
+}
+function img12Record(url) {
+  if(url) img12Write(IMG12_RECENT_KEY,{paths:[url,...img12Recent()].slice(0,12)});
+}
+function img12Pick(weights, urls) {
+  if (!urls.length) throw new Error("No candidate files found.");
+  const recent=img12Recent();
+  const unique=Array.from(new Set(urls));
+  let eligible=unique.filter(u=>!recent.slice(0,3).includes(u));
+  if(!eligible.length) eligible=unique.filter(u=>u!==recent[0]);
+  if(!eligible.length) eligible=unique;
+  // Ten percent chance to revisit a familiar image after at least three intervening draws.
+  const familiar=Array.from(new Set(recent.slice(3))).filter(u=>eligible.includes(u));
+  let pool=eligible;
+  if(familiar.length && img12Rand()<0.10) pool=familiar;
+  const indices=pool.map(u=>urls.indexOf(u));
+  const w=indices.map(i=>Number.isFinite(weights[i])&&weights[i]>0?weights[i]:0);
+  const sum=w.reduce((a,b)=>a+b,0);
+  if(!sum) return indices[Math.floor(img12Rand()*indices.length)];
+  let r=img12Rand()*sum;
+  for(let j=0;j<indices.length;j++){r-=w[j];if(r<0)return indices[j];}
+  return indices[indices.length-1];
+}
+// Stable identity instead of reusing old array offsets for a changed/reordered inventory.
+function img12Memory(key, urls) {
+  const mem=img12Read(key);
+  const old=Array.isArray(mem.urls)?new Map(mem.urls.map((u,i)=>[u,i])):new Map();
+  const history=urls.map(u=>Math.max(0,Number(mem.history?.[old.get(u)])||0));
+  const lastSeen={};
+  urls.forEach((u,i)=>{const ts=mem.lastSeen?.[old.get(u)]; if(Number.isFinite(ts)) lastSeen[i]=ts;});
+  return {...mem,history,lastSeen};
+}
+
+
+         (async () => {
+           try {
+             const [cfgRes, filesRes] = await Promise.all([
+               fetch('all.json', { cache:'no-store' }),
+               fetch('files.json', { cache:'no-store' })
+             ]);
+             if (!cfgRes.ok) throw new Error('Failed to load config');
+             if (!filesRes.ok) throw new Error('Failed to load files.json');
+         
+             const cfg = await cfgRes.json();
+             const files = await filesRes.json();
+             const repos = cfg.repositories || {};
+             const issues = [];
+         
+             const IMAGE_EXT=/\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
+         
+             for(const filePath of files){
+               if(typeof filePath!=='string') continue;
+               if(filePath==='.gitkeep'||filePath.endsWith('/.gitkeep')) continue;
+         
+               const parts=filePath.split('/');
+               if(parts.length<2) continue;
+         
+               const repoName=parts[0];
+               const fileName=parts[1];
+               const info=repos[repoName];
+               if(!info) continue;
+         
+               if(info.images && !IMAGE_EXT.test(filePath)) continue;
+         
+               issues.push(`https://github.com/${info.username}/img12/blob/in/files/${repoName}/${encodeURIComponent(fileName)}`);
+             }
+         
+             const n = issues.length;
+             let formulaParam = 'random';
+             const formulas = Array.isArray(cfg.formulas) ? cfg.formulas : [];
+             if (formulas.length > 0) {
+               const idx = Math.floor(getSecureRandomNumber() * formulas.length);
+               formulaParam = formulas[idx];
+             }
+         
+             const weights = new Array(n).fill(1);
+             if (formulaParam === 'leftLeaning') {
+               for (let i = 0; i < n; i++) {
+                 const noise = 0.5 + getSecureRandomNumber();
+                 weights[i] = (n - i) * noise;
+               }
+             } else if (formulaParam === 'rightLeaning1') {
+               for (let i = 0; i < n; i++) {
+                 const noise = 0.5 + getSecureRandomNumber();
+                 weights[i] = (i + 1) * noise;
+               }
+             } else if (formulaParam === 'recent20Percent') {
+               const startIdx = Math.floor(n * 0.8);
+               for (let i = startIdx; i < n; i++) weights[i] = 5;
+             } else if (formulaParam === 'recent5Percent') {
+               const startIdx = Math.floor(n * 0.95);
+               for (let i = startIdx; i < n; i++) weights[i] = 20;
+             }
+         
+             // ------------------------------------------------------------
+             // Utilities
+             // ------------------------------------------------------------
+             function cryptoRandom() {
+               const buf = new Uint32Array(1);
+               window.crypto.getRandomValues(buf);
+               return buf[0] / 4294967296;
+             }
+             function cryptoNormal(mean = 0, stdDev = 1) {
+               let u1 = 0, u2 = 0;
+               while (u1 === 0) u1 = cryptoRandom();
+               while (u2 === 0) u2 = cryptoRandom();
+               const z0 = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+               return z0 * stdDev + mean;
+             }
+             function dejaGate(nowMs) {
+               const d = new Date(nowMs);
+               const hour = d.getHours() + d.getMinutes()/60; // 0..24
+               const day  = d.getDay();                       // 0..6
+               const daily  = 0.5 * (1 + Math.sin((2*Math.PI)*(hour/24 - 0.25)));
+               const weekly = 0.5 * (1 + Math.cos((2*Math.PI)*((day+0.5)/7)));
+               const u = new Uint32Array(1); window.crypto.getRandomValues(u);
+               const jitter = (u[0] / 4294967296) * 0.2;
+               return Math.min(1, Math.max(0, 0.45*daily + 0.35*weekly + jitter));
+             }
+         
+             // ------------------------------------------------------------
+             // IndexedDB layer (fallback to localStorage)
+             // ------------------------------------------------------------
+             const DB_NAME = 'img12_in_repoRandomizerDB_v1lsndndqkdjkjflskjdlf';
+             const STORE_ISSUES = 'issueslskdjfjl';
+             const STORE_META = 'metaslkdjflsdfjj';
+         
+             function openDB() {
+               return new Promise((resolve, reject) => {
+                 const req = indexedDB.open(DB_NAME, 1);
+                 req.onupgradeneeded = () => {
+                   const db = req.result;
+                   if (!db.objectStoreNames.contains(STORE_ISSUES)) {
+                     db.createObjectStore(STORE_ISSUES, { keyPath: 'key' }); // { key, count, lastSeen }
+                   }
+                   if (!db.objectStoreNames.contains(STORE_META)) {
+                     db.createObjectStore(STORE_META, { keyPath: 'key' });   // { key, value }
+                   }
+                 };
+                 req.onsuccess = () => resolve(req.result);
+                 req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+               });
+             }
+         
+             function txGetAllByKeys(db, storeName, keys) {
+               return new Promise((resolve, reject) => {
+                 const tx = db.transaction(storeName, 'readonly');
+                 const store = tx.objectStore(storeName);
+                 const out = new Array(keys.length);
+                 let remaining = keys.length;
+                 if (remaining === 0) resolve(out);
+                 keys.forEach((k, i) => {
+                   const r = store.get(k);
+                   r.onsuccess = () => { out[i] = r.result || null; if (--remaining === 0) resolve(out); };
+                   r.onerror = () => { out[i] = null; if (--remaining === 0) resolve(out); };
+                 });
+                 tx.onerror = () => reject(tx.error || new Error('IndexedDB read error'));
+               });
+             }
+         
+             function txGet(db, storeName, key) {
+               return new Promise((resolve, reject) => {
+                 const tx = db.transaction(storeName, 'readonly');
+                 const store = tx.objectStore(storeName);
+                 const r = store.get(key);
+                 r.onsuccess = () => resolve(r.result || null);
+                 r.onerror = () => reject(r.error || new Error('IndexedDB get error'));
+               });
+             }
+         
+             function txPut(db, storeName, value) {
+               return new Promise((resolve, reject) => {
+                 const tx = db.transaction(storeName, 'readwrite');
+                 const store = tx.objectStore(storeName);
+                 const r = store.put(value);
+                 r.onsuccess = () => resolve(true);
+                 r.onerror = () => reject(r.error || new Error('IndexedDB put error'));
+               });
+             }
+         
+             // ------------------------------------------------------------
+             // Time-aware memory + Deja Vu (IndexedDB-first)
+             // ------------------------------------------------------------
+             async function noisePatchWithIDB(weights, issues) {
+               const now = Date.now();
+               const ms = { hour: 3600000, day: 86400000 };
+               const decayPerDay = 0.15;
+               const recentAvoidHours = 6;
+               const dejaWindowsDays = [1, 3, 7, 14, 30];
+               const dejaScale = 0.6;
+               const dejaWidth = 0.6;
+         
+               const db = await openDB();
+               const metaLast = await txGet(db, STORE_META, 'lastTs');
+               const lastTs = metaLast?.value || now;
+         
+               const keys = issues.map(u => u);
+               const recs = await txGetAllByKeys(db, STORE_ISSUES, keys);
+         
+               const effCounts = new Array(weights.length).fill(0);
+               const dejaMults = new Array(weights.length).fill(1);
+               const lastSeenAges = new Array(weights.length).fill(null);
+         
+               for (let i = 0; i < weights.length; i++) {
+                 const rec = recs[i] || { key: keys[i], count: 0, lastSeen: null };
+         
+                 if (rec.count && rec.lastSeen) {
+                   const days = Math.max(0, (now - rec.lastSeen) / ms.day);
+                   const decayFactor = Math.exp(-decayPerDay * days);
+                   effCounts[i] = rec.count * decayFactor;
+                   lastSeenAges[i] = now - rec.lastSeen;
+                 } else {
+                   effCounts[i] = 0;
+                   lastSeenAges[i] = null;
+                 }
+         
+                 if (rec.lastSeen) {
+                   const delta = now - rec.lastSeen;
+         
+                   if (delta < recentAvoidHours * ms.hour) {
+                     dejaMults[i] = 0.1;
+                     continue;
+                   }
+         
+                   const idx = Math.min(rec.count, dejaWindowsDays.length - 1);
+                   const target = dejaWindowsDays[idx] * ms.day;
+                   const sigma = target * dejaWidth;
+                   const x = (delta - target) / (sigma || 1);
+                   const dueScore = Math.exp(-(x * x));
+                   dejaMults[i] = 1 + dejaScale * dueScore;
+                 } else {
+                   dejaMults[i] = 1.03;
+                 }
+               }
+         
+               // Under-visited bias from effective counts
+               let bias = new Array(weights.length).fill(0);
+               const totalEff = effCounts.reduce((a, b) => a + b, 0);
+               if (totalEff > 0) {
+                 const avg = totalEff / effCounts.length;
+                 bias = effCounts.map(c => (avg - c) / avg * 0.05);
+               }
+         
+               const erratic = cryptoRandom() < 0.08;
+               const stdDev = erratic ? 0.35 : 0.08;
+         
+               // -------- base (noise + bias)
+               const base = weights.map((w, i) => {
+                 const noise = cryptoNormal(0, stdDev) * w;
+                 const drift = (bias[i] || 0);
+                 return Math.max(0.0001, w + noise + w * drift);
+               });
+         
+               // -------- dynamic blend
+               const baseSum = base.reduce((a,b)=>a+b, 0) || 1;
+               const p = base.map(v => v / baseSum);
+               let H = 0; for (let i=0;i<p.length;i++) if (p[i] > 0) H -= p[i] * Math.log(p[i]);
+               const Hnorm = (p.length > 1) ? (H / Math.log(p.length)) : 0;
+         
+               let beta; {
+                 const g = dejaGate(now);
+                 const u = new Uint32Array(1); window.crypto.getRandomValues(u);
+                 const j = (u[0] / 4294967296);
+                 beta = 0.5 * g * (1 - Hnorm) * (0.75 + 0.25*j);
+                 if (beta >= 0.5) beta = 0.499;
+                 if (beta < 0) beta = 0;
+               }
+         
+               let adjusted = base.map((b, i) => {
+                 const dv = Math.max(0, dejaMults[i] || 1);
+                 const blended = b * ((1 - beta) + beta * dv);
+                 return Math.max(0.000001, blended);
+               });
+         
+               const sum = adjusted.reduce((a, b) => a + b, 0) || 1;
+               adjusted = adjusted.map(w => w / sum);
+         
+               // sample
+               const chosenIdx = img12Pick(adjusted,issues);
+         
+               const chosenKey = keys[chosenIdx];
+               const chosenRec = recs[chosenIdx] || { key: chosenKey, count: 0, lastSeen: null };
+               await txPut(db, STORE_ISSUES, {
+                 key: chosenKey,
+                 count: (chosenRec.count || 0) + 1,
+                 lastSeen: now
+               });
+               await txPut(db, STORE_META, { key: 'lastTs', value: now });
+         
+               return {
+                 index: chosenIdx,
+                 erratic,
+                 adjusted,
+                 lastSeenDeltaMs: lastSeenAges[chosenIdx],
+                 dejaMultiplier: dejaMults[chosenIdx],
+                 used: 'indexeddb',
+                 beta
+               };
+             }
+         
+             // ------------------------------------------------------------
+             // LocalStorage fallback
+             // ------------------------------------------------------------
+             function noisePatchWithLocalStorage(weights, issues) {
+               const key = "img12_in_repo_randomizer_memory_v3a";
+               const now = Date.now();
+               const msPerDay = 86400000;
+         
+               let mem = img12Memory(key, issues);
+               let history = mem.history || new Array(weights.length).fill(0);
+               let lastSeen = mem.lastSeen || {}; // { index: ts }
+               let lastTs = mem.lastTs || now;
+         
+               const daysPassed = Math.max(0, (now - lastTs) / msPerDay);
+               const decayRate = 0.15;
+               if (daysPassed > 0.1) {
+                 const decayFactor = Math.exp(-decayRate * daysPassed);
+                 history = history.map(v => v * decayFactor);
+               }
+         
+               const dejaWindowsDays = [1, 3, 7, 14, 30];
+               const dejaScale = 0.6;
+               const dejaWidth = 0.6;
+               const sixHours = 6 * 60 * 60 * 1000;
+         
+               const dejaMults = weights.map((_, i) => {
+                 const seenTs = lastSeen[i];
+                 if (seenTs == null) return 1.03;
+                 const delta = now - seenTs;
+                 if (delta < sixHours) return 0.1;
+         
+                 const count = Math.max(0, Math.round(history[i] || 0));
+                 const idx = Math.min(count, dejaWindowsDays.length - 1);
+                 const target = dejaWindowsDays[idx] * msPerDay;
+                 const sigma = target * dejaWidth || 1;
+                 const x = (delta - target) / sigma;
+                 const dueScore = Math.exp(-(x * x));
+                 return 1 + dejaScale * dueScore;
+               });
+         
+               const total = history.reduce((a, b) => a + b, 0);
+               let bias = new Array(weights.length).fill(0);
+               if (total > 0) {
+                 const avg = total / history.length;
+                 bias = history.map(c => (avg - c) / avg * 0.05);
+               }
+         
+               const erratic = cryptoRandom() < 0.08;
+               const stdDev = erratic ? 0.35 : 0.08;
+         
+               // -------- base (noise + bias)
+               const base = weights.map((w, i) => {
+                 const noise = cryptoNormal(0, stdDev) * w;
+                 const drift = (bias[i] || 0);
+                 return Math.max(0.0001, w + noise + w * drift);
+               });
+         
+               // -------- dynamic blend
+               const baseSum = base.reduce((a,b)=>a+b, 0) || 1;
+               const p = base.map(v => v / baseSum);
+               let H = 0; for (let i=0;i<p.length;i++) if (p[i] > 0) H -= p[i] * Math.log(p[i]);
+               const Hnorm = (p.length > 1) ? (H / Math.log(p.length)) : 0;
+         
+               let beta; {
+                 const g = dejaGate(now);
+                 const u = new Uint32Array(1); window.crypto.getRandomValues(u);
+                 const j = (u[0] / 4294967296);
+                 beta = 0.5 * g * (1 - Hnorm) * (0.75 + 0.25*j);
+                 if (beta >= 0.5) beta = 0.499;
+                 if (beta < 0) beta = 0;
+               }
+         
+               let adjusted = base.map((b, i) => {
+                 const dv = Math.max(0, dejaMults[i] || 1);
+                 const blended = b * ((1 - beta) + beta * dv);
+                 return Math.max(0.000001, blended);
+               });
+         
+               const sum = adjusted.reduce((a, b) => a + b, 0) || 1;
+               adjusted = adjusted.map(w => w / sum);
+         
+               const chosenIdx = img12Pick(adjusted,issues);
+         
+               history[chosenIdx] = (history[chosenIdx] || 0) + 1;
+               lastSeen[chosenIdx] = now;
+               img12Write(key, { history, lastSeen, lastTs: now, urls:issues });
+         
+               return {
+                 index: chosenIdx,
+                 erratic,
+                 adjusted,
+                 lastSeenDeltaMs: now - (lastSeen[chosenIdx] || now),
+                 dejaMultiplier: dejaMults[chosenIdx],
+                 used: 'localstorage'
+               };
+             }
+         
+             // ------------------------------------------------------------
+             // Execute
+             // ------------------------------------------------------------
+             let noisy;
+             try {
+               noisy = await noisePatchWithIDB(weights, issues);
+             } catch (e) {
+               noisy = noisePatchWithLocalStorage(weights, issues);
+             }
+             const chosen = issues[noisy.index];
+         
+             // Redirect
+             img12Record(chosen);
+  location.href = chosen;
+         
+             // Diagnostics (if redirect blocked)
+             document.addEventListener('DOMContentLoaded', () => {
+               const pre = document.createElement('pre');
+               const since = noisy.lastSeenDeltaMs == null
+                 ? 'never'
+                 : (noisy.lastSeenDeltaMs / (1000*60*60)).toFixed(2) + 'h ago';
+               pre.textContent =
+                 `Selected: ${chosen}\n` +
+                 `Mode: ${noisy.used} | Erratic: ${noisy.erratic ? "⚡ yes" : "⤵ stable"}\n` +
+                 `Last seen (selected): ${since}\n` +
+                 `Deja multiplier: x${(noisy.dejaMultiplier || 1).toFixed(2)}\n` +
+                 (typeof noisy.beta === 'number' ? `β: ${(noisy.beta).toFixed(3)}\n` : '') +
+                 `Weights (top 5): ${noisy.adjusted.slice(0,5).map(w => w.toFixed(4)).join(', ')}`;
+               document.body.appendChild(pre);
+         
+               const hint = document.createElement('div');
+               hint.className = 'muted';
+               hint.innerHTML = `
+                 <p>Data persists in <code>IndexedDB</code> with a <code>localStorage</code> fallback.
+                 Immediate repeats (&lt;6h) are avoided; older interactions gently fade via time decay.</p>`;
+               document.body.appendChild(hint);
+             });
+         
+           } catch (e) {
+             document.body.textContent = e.message;
+           }
+         })();
+      </script>
+   </body>
+</html>
