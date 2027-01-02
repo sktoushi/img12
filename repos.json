@@ -1,0 +1,80 @@
+{
+  "stash": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 2
+  },
+  "stash10": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 10
+  },
+  "stash11": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 10
+  },
+  "stash12": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 10
+  },
+  "stash13": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 10
+  },
+  "stash2": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 2
+  },
+  "stash3": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 10
+  },
+  "stash4": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 10
+  },
+  "stash5": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 15
+  },
+  "stash6": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 10
+  },
+  "stash7": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 10
+  },
+  "stash8": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 10
+  },
+  "stash9": {
+    "username": "sktoushi",
+    "images": true,
+    "issueStartNumber": 1,
+    "issueEndNumber": 10
+  }
+}

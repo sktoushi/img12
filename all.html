@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Random Redirect</title>
+
+<script>
+// Shared across all six variants: short exclusion, bounded familiarity, original weights otherwise.
+const IMG12_RECENT_KEY = "img12_recent_paths_v2";
+const img12Rand = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
+function img12Read(key) {
+  try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch { return {}; }
+}
+function img12Write(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+}
+function img12Recent() {
+  const r = img12Read(IMG12_RECENT_KEY);
+  return Array.isArray(r.paths) ? r.paths.filter(x=>typeof x==="string").slice(0,12) : [];
+}
+function img12Record(url) {
+  if(url) img12Write(IMG12_RECENT_KEY,{paths:[url,...img12Recent()].slice(0,12)});
+}
+function img12Pick(weights, urls) {
+  if (!urls.length) throw new Error("No candidate files found.");
+  const recent=img12Recent();
+  const unique=Array.from(new Set(urls));
+  let eligible=unique.filter(u=>!recent.slice(0,3).includes(u));
+  if(!eligible.length) eligible=unique.filter(u=>u!==recent[0]);
+  if(!eligible.length) eligible=unique;
+  // Ten percent chance to revisit a familiar image after at least three intervening draws.
+  const familiar=Array.from(new Set(recent.slice(3))).filter(u=>eligible.includes(u));
+  let pool=eligible;
+  if(familiar.length && img12Rand()<0.10) pool=familiar;
+  const indices=pool.map(u=>urls.indexOf(u));
+  const w=indices.map(i=>Number.isFinite(weights[i])&&weights[i]>0?weights[i]:0);
+  const sum=w.reduce((a,b)=>a+b,0);
+  if(!sum) return indices[Math.floor(img12Rand()*indices.length)];
+  let r=img12Rand()*sum;
+  for(let j=0;j<indices.length;j++){r-=w[j];if(r<0)return indices[j];}
+  return indices[indices.length-1];
+}
+// Stable identity instead of reusing old array offsets for a changed/reordered inventory.
+function img12Memory(key, urls) {
+  const mem=img12Read(key);
+  const old=Array.isArray(mem.urls)?new Map(mem.urls.map((u,i)=>[u,i])):new Map();
+  const history=urls.map(u=>Math.max(0,Number(mem.history?.[old.get(u)])||0));
+  const lastSeen={};
+  urls.forEach((u,i)=>{const ts=mem.lastSeen?.[old.get(u)]; if(Number.isFinite(ts)) lastSeen[i]=ts;});
+  return {...mem,history,lastSeen};
+}
+
+
+(() => {
+    const defaultRedirect = () => {
+        // Randomly choose a number from 1 to 6 (inclusive)
+        const version = Math.floor(img12Rand() * 6) + 1;
+
+        // Redirect
+        window.location.replace(
+            `./allv${version}.html`
+        );
+    };
+
+    // Optional param: ?stash=stash2
+    const stashName = new URLSearchParams(window.location.search).get("stash");
+
+    if (!stashName) {
+        defaultRedirect();
+        return;
+    }
+
+    Promise.all([
+        fetch("all.json",{cache:"no-store"}).then(res => res.json()),
+        fetch("files.json",{cache:"no-store"}).then(res => res.json())
+    ])
+        .then(([data, files]) => {
+            const repos = data.repositories || data;
+            const repo = repos[stashName];
+
+            if (!repo) throw new Error("Stash not found");
+
+            const start = Number(repo.issueStartNumber);
+            const end = Number(repo.issueEndNumber);
+
+            // Random issue number from start to end (inclusive)
+            const issue = Math.floor(img12Rand() * (end - start + 1)) + start;
+
+            // Files belonging to this stash, in files.json order
+            const stashFiles = files.filter(f => f.startsWith(stashName + "/"));
+
+            // Issue number n maps to the nth file of the stash
+            const path = stashFiles[issue - 1];
+
+            if (!path) throw new Error("File not found for issue " + issue);
+
+            const fileName = path.slice(stashName.length + 1);
+
+            const url = `https://github.com/${repo.username}/img12/blob/in7/files/${stashName}/${encodeURIComponent(fileName)}`;
+            img12Record(url);
+            window.location.replace(url);
+        })
+        .catch(defaultRedirect); // fall back to the original behavior
+})();
+</script>
+
+<noscript>
+<meta http-equiv="refresh" content="0;url=./allv1.html">
+</noscript>
+
+</head>
+<body>
+Redirecting...
+</body>
+</html>
